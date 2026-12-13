@@ -194,7 +194,17 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/remote/disconnect":
                 app.disconnect_phones()
             elif path == "/api/next":
-                app.request_next()
+                app.next_any()
+            elif path == "/api/prev":
+                app.playlist_step(-1)
+            elif path == "/api/playlist/add":
+                app.playlist_add([str(x) for x in (data.get("paths") or [])], bool(data.get("autoplay", True)))
+            elif path == "/api/playlist/play":
+                app.play_index(int(data.get("index", -1)))
+            elif path == "/api/playlist/remove":
+                app.playlist_remove(int(data.get("index", -1)))
+            elif path == "/api/playlist/clear":
+                app.playlist_clear()
             elif path == "/api/dismiss":
                 app.error = None
                 app.message = None
@@ -245,7 +255,14 @@ class Handler(BaseHTTPRequestHandler):
                 elif cmd == "stop":
                     app.stop()
                 elif cmd == "next":
-                    app.request_next()
+                    threading.Thread(target=app.next_any, daemon=True).start()
+                elif cmd == "prev":
+                    threading.Thread(target=lambda: app.playlist_step(-1), daemon=True).start()
+                elif cmd == "plplay":
+                    idx = int(data.get("index", -1))
+                    if app.playlist.path(idx) is None:
+                        raise ValueError("Diese Folge gibt es nicht in der Liste.")
+                    threading.Thread(target=app._play_index_safe, args=(idx,), daemon=True).start()
                 elif cmd == "power":
                     app.power(str(data.get("action", "")))
                 elif cmd == "mirror":
@@ -257,6 +274,7 @@ class Handler(BaseHTTPRequestHandler):
             vol = st.get("volume") or {}
             return self._json({"ok": True, "mode": st["mode"], "title": st["title"], "media": st["media"],
                                "input": bool(app.config["input_enabled"]),
+                               "source": st["source"], "playlist": st["playlist"],
                                "expiresAt": app.session_expires(parts[2]),
                                "volume": {"level": vol.get("level"), "muted": vol.get("muted")},
                                "device": (st.get("selected") or {}).get("name"),

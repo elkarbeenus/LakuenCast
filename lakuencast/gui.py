@@ -256,10 +256,13 @@ class MainWindow(QWidget):
         self.playpause.clicked.connect(self.on_playpause)
         fwd = QPushButton("+30 s")
         fwd.clicked.connect(lambda: self.run("seek", self.app.seek_relative, 30))
+        self.prev_btn = QPushButton("⏮")
+        self.prev_btn.setToolTip("Vorherige Folge der Wiedergabeliste")
+        self.prev_btn.clicked.connect(lambda: self.run("file", self.app.playlist_step, -1))
         nxt = QPushButton("⏭ Nächste Folge")
-        nxt.setToolTip("Holt über LakuenWatcher die nächste Folge")
-        nxt.clicked.connect(self.app.request_next)
-        for b in (back, self.playpause, fwd, nxt):
+        nxt.setToolTip("Nächste Folge der Wiedergabeliste – oder über LakuenWatcher")
+        nxt.clicked.connect(lambda: self.run("file", self.app.next_any))
+        for b in (self.prev_btn, back, self.playpause, fwd, nxt):
             cr.addWidget(b)
         cr.addStretch(1)
         nlay.addWidget(self.controls)
@@ -300,10 +303,43 @@ class MainWindow(QWidget):
         self.low_latency = QCheckBox("Geringe Verzögerung beim Spiegeln (experimentell)")
         self.low_latency.toggled.connect(lambda on: self.app.set_option(low_latency=on))
         lay.addWidget(self.low_latency)
-        self.file_btn = QPushButton("🎬  Videodatei senden …   (oder hierher ziehen)")
-        self.file_btn.clicked.connect(self.on_file)
-        lay.addWidget(self.file_btn)
         root.addWidget(card)
+
+        # Wiedergabeliste (eigene Videodateien)
+        card, lay = self._card()
+        ph = QHBoxLayout()
+        ph.addWidget(cls(QLabel("🎞 Wiedergabeliste"), "h2"), 1)
+        self.pl_count = cls(QLabel(), "muted")
+        ph.addWidget(self.pl_count)
+        lay.addLayout(ph)
+        self.pl_empty = cls(QLabel("Videodateien oder einen ganzen Ordner hierher ziehen – oder unten hinzufügen. "
+                                   "Ein Klick auf eine Folge spielt sie auf dem Fernseher ab, danach geht es "
+                                   "automatisch mit der nächsten weiter."), "small")
+        self.pl_empty.setWordWrap(True)
+        lay.addWidget(self.pl_empty)
+        self.pl_list = QListWidget()
+        self.pl_list.setObjectName("playlist")
+        self.pl_list.setWordWrap(True)
+        self.pl_list.setUniformItemSizes(False)
+        self.pl_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.pl_list.customContextMenuRequested.connect(self.on_pl_menu)
+        self.pl_list.itemClicked.connect(self.on_pl_click)
+        self.pl_list.installEventFilter(self)
+        lay.addWidget(self.pl_list)
+        pb = QHBoxLayout()
+        self.file_btn = QPushButton("＋ Dateien …")
+        self.file_btn.clicked.connect(self.on_file)
+        folder_btn = QPushButton("＋ Ordner …")
+        folder_btn.clicked.connect(self.on_folder)
+        self.pl_clear = QPushButton("Liste leeren")
+        self.pl_clear.clicked.connect(lambda: self.run("plclear", self.app.playlist_clear))
+        pb.addWidget(self.file_btn)
+        pb.addWidget(folder_btn)
+        pb.addStretch(1)
+        pb.addWidget(self.pl_clear)
+        lay.addLayout(pb)
+        root.addWidget(card)
+        self._pl_sig = None
 
         # Handy-Fernbedienung
         card, lay = self._card()
@@ -435,18 +471,107 @@ class MainWindow(QWidget):
 
     def on_file(self):
         pattern = "Videos (" + " ".join(f"*{e}" for e in VIDEO_EXT) + ")"
-        path, _ = QFileDialog.getOpenFileName(self, "Videodatei senden", str(Path.home()), pattern)
+        paths, _ = QFileDialog.getOpenFileNames(self, "Videodateien zur Liste hinzufügen", str(Path.home()), pattern)
+        if paths:
+            self.run("file", self.app.playlist_add, paths)
+
+    def on_folder(self):
+        path = QFileDialog.getExistingDirectory(self, "Ordner mit Folgen hinzufügen", str(Path.home()))
         if path:
-            self.run("file", self.app.cast_file, path)
+            self.run("file", self.app.playlist_add, [path])
+
+    @staticmethod
+    def _dropped_paths(event) -> list[str]:
+        md = event.mimeData()
+        if not md.hasUrls():
+            return []
+        out = []
+        for u in md.urls():
+            if u.isLocalFile():
+                p = u.toLocalFile()
+                if os.path.isdir(p) or p.lower().endswith(VIDEO_EXT):
+                    out.append(p)
+        return out
 
     def dragEnterEvent(self, event):
-        urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
-        if urls and urls[0].isLocalFile() and urls[0].toLocalFile().lower().endswith(VIDEO_EXT):
+        if self._dropped_paths(event):
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event):
+        if self._dropped_paths(event):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
-        path = event.mimeData().urls()[0].toLocalFile()
-        self.run("file", self.app.cast_file, path)
+        paths = self._dropped_paths(event)
+        if paths:
+            event.acceptProposedAction()
+            self.run("file", self.app.playlist_add, paths)
+
+    def on_pl_click(self, item: QListWidgetItem):
+        self.run("file", self.app.play_index, self.pl_list.row(item))
+
+    def on_pl_menu(self, pos):
+        item = self.pl_list.itemAt(pos)
+        if not item:
+            return
+        row = self.pl_list.row(item)
+        menu = QMenu(self)
+        a_play = menu.addAction("▶ Abspielen")
+        a_del = menu.addAction("Aus der Liste entfernen")
+        chosen = menu.exec(self.pl_list.mapToGlobal(pos))
+        if chosen == a_play:
+            self.run("file", self.app.play_index, row)
+        elif chosen == a_del:
+            self.run("plremove", self.app.playlist_remove, row)
+
+    def eventFilter(self, obj, event):
+        from PySide6.QtCore import QEvent
+        if obj is getattr(self, "pl_list", None) and event.type() == QEvent.KeyPress and event.key() == Qt.Key_Delete:
+            row = self.pl_list.currentRow()
+            if row >= 0:
+                self.run("plremove", self.app.playlist_remove, row)
+            return True
+        return super().eventFilter(obj, event)
+
+    def _render_playlist(self, st: dict):
+        pl = st.get("playlist") or {"items": [], "current": -1}
+        items, cur = pl["items"], pl["current"]
+        media = st.get("media") or {}
+        self.pl_empty.setVisible(not items)
+        self.pl_list.setVisible(bool(items))
+        self.pl_clear.setEnabled(bool(items))
+        self.pl_count.setText(f"{len(items)} Folge{'n' if len(items) != 1 else ''}" if items else "")
+        sig = tuple(it["title"] for it in items)
+        if sig != self._pl_sig:
+            self._pl_sig = sig
+            self.pl_list.clear()
+            for _ in items:
+                it = QListWidgetItem()
+                it.setSizeHint(QSize(0, 54))
+                self.pl_list.addItem(it)
+            self.pl_list.setFixedHeight(min(6, max(1, len(items))) * 60 + 6)
+        from PySide6.QtGui import QFont
+        for i, it in enumerate(items):
+            w = self.pl_list.item(i)
+            if w is None:
+                continue
+            if i == cur:
+                t, d = media.get("currentTime") or it["position"], media.get("duration") or it["duration"]
+                sub = f"▶ läuft · {fmt_time(t)} / {fmt_time(d)}" if d else "▶ läuft"
+                mark = "▶"
+            elif it["done"]:
+                sub, mark = (f"✓ gesehen · {fmt_time(it['duration'])}" if it["duration"] else "✓ gesehen"), "✓"
+            elif it["position"]:
+                sub, mark = f"weiter bei {fmt_time(it['position'])} / {fmt_time(it['duration'])}", f"{i + 1}"
+            else:
+                sub, mark = (fmt_time(it["duration"]) if it["duration"] else ""), f"{i + 1}"
+            text = f"{mark}   {it['title']}\n       {sub}" if sub else f"{mark}   {it['title']}"
+            if w.text() != text:
+                w.setText(text)
+            f = QFont(w.font())
+            f.setBold(i == cur)
+            w.setFont(f)
+            w.setSelected(i == cur)
 
     def on_newkey(self):
         self.app.config.new_remote_key()
@@ -613,8 +738,10 @@ class MainWindow(QWidget):
             box.blockSignals(True)
             box.setChecked(bool(opts.get(key)))
             box.blockSignals(False)
-        self.file_btn.setEnabled("file" not in self.busy and mode != "starting")
-        self.file_btn.setText("Bereite Datei vor …" if "file" in self.busy else "🎬  Videodatei senden …   (oder hierher ziehen)")
+        self.file_btn.setEnabled("file" not in self.busy)
+        self.file_btn.setText("Bereite vor …" if "file" in self.busy else "＋ Dateien …")
+        self._render_playlist(st)
+        self.prev_btn.setVisible(st.get("source") == "file" and (st.get("playlist") or {}).get("current", -1) > 0)
         pin = str(self.app.config["pair_pin"] or "")
         self.pin_label.setText(f"Code: {pin[:3]} {pin[3:]}")
         try:

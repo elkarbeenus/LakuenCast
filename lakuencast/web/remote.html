@@ -277,6 +277,35 @@
     .net { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
     .net i { width: 7px; height: 7px; border-radius: 50%; background: #6b6880; }
     .net.on i { background: var(--ok); }
+
+    /* ---------- Wiedergabeliste ---------- */
+    .nextrow { display: grid; grid-template-columns: 60px 1fr; gap: 10px; margin-top: 18px; }
+    .nextrow .next { margin-top: 0; }
+    .nextrow.noprev { grid-template-columns: 1fr; }
+    .nextrow.noprev .prev { display: none; }
+    .prev { height: 60px; border-radius: 20px; background: var(--glass2); border: 1px solid var(--stroke);
+            display: grid; place-items: center; font-size: 20px; }
+    .pl-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+    .pl-head h3 { margin: 0; font-size: 17px; font-weight: 750; letter-spacing: -.01em; }
+    .pl-head span { font-size: 13px; color: var(--muted); }
+    .pl { display: flex; flex-direction: column; gap: 6px; }
+    .pl button { display: flex; align-items: center; gap: 14px; width: 100%; padding: 12px 12px; border-radius: 16px;
+                 text-align: left; background: transparent; position: relative; overflow: hidden; }
+    .pl button:active { background: var(--glass2); }
+    .pl .num { width: 34px; height: 34px; flex: none; border-radius: 11px; display: grid; place-items: center;
+               background: var(--glass2); font-size: 14px; font-weight: 750; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .pl .num svg { font-size: 15px; }
+    .pl .txt { flex: 1; min-width: 0; }
+    .pl .t { font-size: 15.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pl .s { font-size: 12.5px; color: var(--muted); margin-top: 1px; font-variant-numeric: tabular-nums; }
+    .pl .bar { position: absolute; left: 12px; right: 12px; bottom: 5px; height: 3px; border-radius: 2px; background: rgba(255,255,255,.08); }
+    .pl .bar i { display: block; height: 100%; border-radius: 2px; background: linear-gradient(90deg, var(--a1), var(--a3)); }
+    .pl .on { background: linear-gradient(135deg, rgba(139,92,246,.22), rgba(99,102,241,.14)); box-shadow: inset 0 0 0 1px rgba(139,92,246,.45); }
+    .pl .on .num { background: linear-gradient(135deg, var(--a1), var(--a2)); color: #fff; }
+    .pl .on .t { color: #fff; }
+    .pl .seen .num { color: var(--ok); }
+    .pl .seen .t { color: var(--muted); }
+    .pl .wait .num { animation: blink 1s infinite; }
     @media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
   </style>
 </head>
@@ -342,7 +371,10 @@
         <button class="play" id="pp" aria-label="Pause"><svg><use href="#i-pause" id="pp-ico"/></svg></button>
         <button class="round skip" data-seek="30" aria-label="30 Sekunden vor"><svg><use href="#i-fwd"/></svg><span class="n">30</span></button>
       </div>
-      <button class="next" id="next"><svg><use href="#i-next"/></svg><span>Nächste Folge</span></button>
+      <div class="nextrow noprev" id="nextrow">
+        <button class="prev" id="prev" aria-label="Vorherige Folge"><svg style="transform:scaleX(-1)"><use href="#i-next"/></svg></button>
+        <button class="next" id="next"><svg><use href="#i-next"/></svg><span>Nächste Folge</span></button>
+      </div>
     </section>
 
     <section class="card">
@@ -351,6 +383,11 @@
         <input type="range" id="vol" min="0" max="100" step="1" aria-label="Lautstärke">
         <span class="volnum" id="volnum">–</span>
       </div>
+    </section>
+
+    <section class="card" id="plcard" hidden>
+      <div class="pl-head"><h3>Wiedergabeliste</h3><span id="plcount"></span></div>
+      <div class="pl" id="pl"></div>
     </section>
 
     <div class="section">Schnellzugriff</div>
@@ -520,6 +557,7 @@
         if (!seeking && Date.now() > holdUntil) setPos(m.currentTime / m.duration, m.currentTime);
       }
       $("controls").classList.toggle("dis", s.mode !== "casting");
+      renderPlaylist(s);
       const paused = m.playerState === "PAUSED";
       $("pp-ico").setAttribute("href", paused ? "#i-play" : "#i-pause");
       $("pp").setAttribute("aria-label", paused ? "Abspielen" : "Pause");
@@ -569,6 +607,56 @@
       buzz(); call("seek", { delta: +b.dataset.seek }); toast((+b.dataset.seek > 0 ? "+" : "−") + Math.abs(b.dataset.seek) + " Sekunden");
     });
     $("next").onclick = () => { buzz(15); call("next", {}); toast("Nächste Folge wird geholt …"); };
+    $("prev").onclick = () => { buzz(15); call("prev", {}); toast("Vorherige Folge …"); };
+
+    // ---------- Wiedergabeliste ----------
+    let plSig = "", plWaiting = -1, plWaitUntil = 0;
+    function renderPlaylist(s) {
+      const pl = s.playlist || { items: [], current: -1 };
+      const items = pl.items || [];
+      $("plcard").hidden = !items.length;
+      $("nextrow").classList.toggle("noprev", !(s.source === "file" && pl.current > 0));
+      if (!items.length) return;
+      $("plcount").textContent = `${items.length} Folge${items.length === 1 ? "" : "n"}`;
+      const sig = items.map((it) => it.title).join("|");
+      const box = $("pl");
+      if (sig !== plSig) {
+        plSig = sig;
+        box.innerHTML = "";
+        items.forEach((it, i) => {
+          const b = document.createElement("button");
+          b.innerHTML = `<span class="num"></span><span class="txt"><div class="t"></div><div class="s"></div></span><span class="bar"><i></i></span>`;
+          b.querySelector(".t").textContent = it.title;
+          b.onclick = () => {
+            buzz(10); plWaiting = i; plWaitUntil = Date.now() + 8000;
+            call("plplay", { index: i }); toast(`▶ ${it.title}`); renderPlaylist(st);
+          };
+          box.appendChild(b);
+        });
+      }
+      if (plWaiting === pl.current || Date.now() > plWaitUntil) plWaiting = -1;
+      const m = s.media || {};
+      items.forEach((it, i) => {
+        const b = box.children[i]; if (!b) return;
+        const on = i === pl.current, wait = i === plWaiting;
+        b.className = on ? "on" : wait ? "wait" : it.done ? "seen" : "";
+        const num = b.querySelector(".num"), sub = b.querySelector(".s"), bar = b.querySelector(".bar");
+        let frac = 0;
+        if (on) {
+          num.innerHTML = '<svg><use href="#i-play"/></svg>';
+          const t = m.currentTime || 0, d = m.duration || it.duration;
+          sub.textContent = d ? `Läuft · ${fmt(t)} / ${fmt(d)}` : "Läuft";
+          frac = d ? t / d : 0;
+        } else {
+          num.textContent = it.done ? "✓" : String(i + 1);
+          if (wait) sub.textContent = "Startet …";
+          else if (it.position && it.duration) { sub.textContent = `Weiter bei ${fmt(it.position)} · ${fmt(it.duration)}`; frac = it.position / it.duration; }
+          else sub.textContent = it.done ? `Gesehen · ${fmt(it.duration)}` : (it.duration ? fmt(it.duration) : "");
+        }
+        bar.style.display = frac > 0 ? "" : "none";
+        bar.firstChild.style.width = Math.min(100, frac * 100) + "%";
+      });
+    }
     $("stop").onclick = () => { buzz(); call("stop", {}); };
     $("mirror").onclick = () => { buzz(); call("mirror", {}); toast("Spiegeln startet …"); };
     $("mute").onclick = () => { buzz(); call("mute", { on: !(st && st.volume && st.volume.muted) }); };

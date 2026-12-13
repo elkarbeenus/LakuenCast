@@ -65,6 +65,20 @@ class TestGui(unittest.TestCase):
         self.assertTrue(self.win.update_box.isVisible())
         self.assertEqual(self.win.t_cur.text(), "12:34")
 
+    def test_playlist(self):
+        st = self.app.status()
+        items = [{"title": f"Testserie S01E{i:02d}", "duration": 1420, "position": 611 if i == 5 else 0, "done": i == 1}
+                 for i in range(1, 11)]
+        st.update(mode="casting", title="Testserie S01E02", connected=True, source="file",
+                  media={"playerState": "PLAYING", "currentTime": 503, "duration": 1420},
+                  playlist={"current": 1, "items": items})
+        self.shot("4-wiedergabeliste", st)
+        self.assertTrue(self.win.pl_list.isVisible())
+        self.assertEqual(self.win.pl_list.count(), 10)
+        self.assertIn("läuft", self.win.pl_list.item(1).text())
+        self.assertIn("weiter bei 10:11", self.win.pl_list.item(4).text())
+        self.assertTrue(self.win.prev_btn.isVisibleTo(self.win))
+
     def test_error(self):
         st = self.app.status()
         st.update(error="Der Hoster gibt das Video nicht heraus (HTTP 403).", mode="idle")

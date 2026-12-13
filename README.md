@@ -8,7 +8,7 @@ Cast your PC screen **with audio** — and videos from the browser — to a Chro
 
 - **Mirror the screen with audio**: browsers on Linux mirror without sound; LakuenCast includes it
 - **Send videos from the browser** with [LakuenWatcher](https://github.com/elkarbeenus/lakuenwatcher): plays in full quality on the TV, continues at the current position and advances to the next episode automatically
-- **Send local video files** by choosing or dragging them into the window; compatible MP4 files play directly, other formats are converted on the fly
+- **Playlist for local video files**: drag files or a whole folder into the window (naturally sorted, e.g. episode 2 before episode 10); click an episode on the PC or the phone to play it, the next one starts automatically and the position in every episode is remembered. Compatible MP4 files play directly, other formats are converted on the fly
 - **Phone remote** in the browser: play/pause, seek (draggable timeline), volume, next episode, mirroring, sleep and shutdown of the PC
 - **Mouse and keyboard from the phone**: touchpad with gestures, on-screen keyboard (including umlauts and special characters), special keys and an optional live preview
 - **Mute the PC while mirroring** so audio only plays on the TV
@@ -91,6 +91,7 @@ lakuencast/mirror.py     Screen and audio capture (FFmpeg)
 lakuencast/pcaudio.py    Redirect PC audio while mirroring
 lakuencast/proxy.py      Video relay and playlist rewriting
 lakuencast/filecast.py   Local video files (direct or converted)
+lakuencast/playlist.py   Playlist (natural sorting, positions, persistence)
 lakuencast/xinput.py     Mouse and keyboard (X11/XTest via ctypes)
 lakuencast/ws.py         WebSocket for low-latency phone input
 lakuencast/qr.py         QR code generator
@@ -117,7 +118,7 @@ LakuenCast überträgt den PC-Bildschirm **mit Ton** und Videos aus dem Browser 
 
 - **Bildschirm mit Ton spiegeln**: Browser spiegeln unter Linux ohne Ton, LakuenCast überträgt ihn mit.
 - **Videos aus dem Browser senden** mit [LakuenWatcher](https://github.com/elkarbeenus/lakuenwatcher): Wiedergabe in voller Qualität auf dem Fernseher. Sie setzt an der aktuellen Stelle fort und wechselt automatisch zur nächsten Folge.
-- **Eigene Videodateien senden** per Auswahl oder durch Hineinziehen ins Fenster. Passende MP4-Dateien laufen direkt, andere Formate werden beim Abspielen umgewandelt.
+- **Wiedergabeliste für eigene Videodateien**: Dateien oder einen ganzen Ordner ins Fenster ziehen, natürlich sortiert (Folge 2 vor Folge 10). Ein Klick auf eine Folge am PC oder auf dem Handy spielt sie ab. Danach startet automatisch die nächste, und die Stelle in jeder Folge wird gemerkt. Passende MP4-Dateien laufen direkt, andere Formate werden beim Abspielen umgewandelt.
 - **Handy-Fernbedienung** im Browser: Wiedergabe/Pause, Spulen (ziehbare Zeitleiste), Lautstärke, nächste Folge, Spiegeln, Energiesparmodus und Herunterfahren des PCs.
 - **Maus und Tastatur vom Handy**: Touchpad mit Gesten, Bildschirmtastatur (auch Umlaute und Sonderzeichen), Sondertasten und eine zuschaltbare Live-Vorschau.
 - **PC beim Spiegeln stumm**, der Ton kommt nur aus dem Fernseher.

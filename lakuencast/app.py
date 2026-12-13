@@ -14,6 +14,7 @@ from . import desktop, mdns, proxy as proxymod
 from .castv2 import CastDevice
 from .config import Config
 from .filecast import FileCast
+from .playlist import Playlist
 from .mirror import Mirror, session_problem
 from .updater import Updater
 
@@ -51,6 +52,9 @@ class App:
         self.mirror: Mirror | None = None
         self.quality = self.config["quality"] or "720p"
         self.file: FileCast | None = None
+        self.source = ""              # was gerade läuft: "url" | "file" | "mirror"
+        self.playlist = Playlist(self.config)
+        self._pl_saved_at = 0.0
         self.next_seq = 0             # "Nächste Folge" auf der Handy-Fernbedienung
         self.power_requested: str | None = None
         self._xinput = None
@@ -150,8 +154,17 @@ class App:
             msid = st.get("mediaSessionId")
             if msid != self._finished_msid:
                 self._finished_msid = msid
-                self.finished_seq += 1
-                log.info("Folge auf dem Fernseher zu Ende (%s)", self.finished_seq)
+                if self.source == "file" and self.playlist.current >= 0:
+                    # Wiedergabeliste: nächste Datei automatisch
+                    idx = self.playlist.current
+                    self.playlist.mark_done(idx)
+                    self.playlist.save()
+                    if idx + 1 < len(self.playlist.items):
+                        log.info("Folge zu Ende – starte nächste aus der Liste (%d)", idx + 2)
+                        threading.Thread(target=self._play_index_safe, args=(idx + 1,), daemon=True).start()
+                else:
+                    self.finished_seq += 1
+                    log.info("Folge auf dem Fernseher zu Ende (%s)", self.finished_seq)
         if st.get("playerState") == "IDLE" and st.get("idleReason") == "ERROR":
             self.error = "Der Chromecast konnte das Video nicht abspielen."
 
@@ -183,6 +196,7 @@ class App:
             ctype = "video/mp4" if m.low_latency else "application/x-mpegurl"
             cast.load(url, ctype, title="PC-Bildschirm (LakuenCast)", live=True)
             with self.lock:
+                self.source = "mirror"
                 self.mode = "mirroring"
                 self.title = "Bildschirm wird gespiegelt"
                 if not m.audio_source:
@@ -204,7 +218,7 @@ class App:
 
     # ---------------------------------------------------------------- Datei senden
 
-    def cast_file(self, path: str) -> None:
+    def cast_file(self, path: str, start: float = 0, playlist_index: int = -1) -> None:
         with self.lock:
             self.stop()
             self.mode = "starting"
@@ -222,8 +236,13 @@ class App:
                 raise RuntimeError(fc.error or "Datei startet nicht")
             url = f"{self.base_url(cast.host)}/file/{fc.name}"
             ctype = "video/mp4" if fc.mode == "direct" else "application/x-mpegurl"
-            cast.load(url, ctype, title=fc.title, live=False)
+            # Bei umgewandelten Dateien gibt es nur den schon fertigen Teil → dort nicht weit springen
+            start_at = start if fc.mode == "direct" else 0
+            cast.load(url, ctype, title=fc.title, live=False, start=start_at)
             with self.lock:
+                self.source = "file"
+                self.playlist.current = playlist_index
+                self.playlist.save()
                 self.mode = "casting"
                 self.title = fc.title
         except Exception as e:
@@ -232,6 +251,63 @@ class App:
                 self.mode = "idle"
                 self.error = str(e)
             raise
+
+    # ---------------------------------------------------------------- Wiedergabeliste
+
+    def playlist_add(self, paths: list[str], autoplay: bool = True) -> int:
+        """Dateien/Ordner hinzufügen. Läuft gerade nichts, startet die erste neue Datei."""
+        first = self.playlist.add(paths)
+        if first < 0 and paths:
+            raise ValueError("Keine (neuen) Videodateien gefunden.")
+        if autoplay and first >= 0 and self.mode == "idle":
+            threading.Thread(target=self._play_index_safe, args=(first,), daemon=True).start()
+        return first
+
+    def play_index(self, index: int) -> None:
+        path = self.playlist.path(index)
+        if not path:
+            raise ValueError("Diese Folge gibt es nicht in der Liste.")
+        self._remember_position()
+        self.cast_file(path, start=self.playlist.resume_point(index), playlist_index=index)
+
+    def _play_index_safe(self, index: int) -> None:
+        try:
+            self.play_index(index)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Liste: %s", e)
+
+    def playlist_step(self, delta: int) -> bool:
+        idx = self.playlist.current
+        if idx < 0 or self.source != "file":
+            return False
+        target = idx + delta
+        if 0 <= target < len(self.playlist.items):
+            if delta > 0:
+                self.playlist.mark_done(idx)
+            self.play_index(target)
+            return True
+        return False
+
+    def next_any(self) -> None:
+        """'Nächste Folge': in der Wiedergabeliste weiter, sonst über LakuenWatcher."""
+        if not self.playlist_step(+1):
+            self.request_next()
+
+    def playlist_remove(self, index: int) -> None:
+        if index == self.playlist.current and self.source == "file":
+            self.stop()
+        self.playlist.remove(index)
+
+    def playlist_clear(self) -> None:
+        if self.source == "file" and self.playlist.current >= 0:
+            self.stop()
+        self.playlist.clear()
+
+    def _remember_position(self) -> None:
+        if self.source == "file" and self.playlist.current >= 0 and self.mode == "casting" and self.cast:
+            dur = (self.cast.media_status.get("media") or {}).get("duration")
+            self.playlist.remember(self.playlist.current, self.current_time(), dur)
+            self.playlist.save()
 
     # ---------------------------------------------------------------- Fernbedienung
 
@@ -415,6 +491,7 @@ class App:
             cast.load(proxied, content_type, title=title or "LakuenCast", live=False, hls_segment_format=seg_fmt,
                       start=start_at)
             with self.lock:
+                self.source = "url"
                 self.mode = "casting"
                 self.title = title or "Video"
             return {"ok": True}
@@ -428,6 +505,7 @@ class App:
 
     def stop(self) -> None:
         with self.lock:
+            self._remember_position()
             was = self.mode
             self._stop_mirror()
             if self.cast and self.cast.connected and was in ("mirroring", "casting", "starting"):
@@ -437,6 +515,7 @@ class App:
                     pass
             self.mode = "idle"
             self.title = ""
+            self.source = ""
 
     def pause(self):
         if self.cast:
@@ -479,6 +558,18 @@ class App:
 
     # ---------------------------------------------------------------- Status
 
+    def _playlist_status(self, media: dict) -> dict:
+        # Stelle der laufenden Folge regelmäßig merken (alle 10 s speichern)
+        if self.source == "file" and self.playlist.current >= 0 and media.get("currentTime"):
+            self.playlist.remember(self.playlist.current, media["currentTime"], media.get("duration"))
+            if time.time() - self._pl_saved_at > 10:
+                self._pl_saved_at = time.time()
+                self.playlist.save()
+        d = self.playlist.to_dict()
+        if self.source != "file":
+            d["current"] = -1
+        return d
+
     def status(self) -> dict:
         with self.lock:
             media = {}
@@ -513,6 +604,8 @@ class App:
                             "input_enabled": bool(self.config["input_enabled"])},
                 "pcMuted": bool(self.mirror and self.mirror.pc_muted),
                 "file": {"title": self.file.title, "mode": self.file.mode} if self.file else None,
+                "source": self.source,
+                "playlist": self._playlist_status(media),
                 "autostart": desktop.autostart_enabled(),
                 "update": self.updater.to_dict(),
                 "sessionHint": session_problem(),

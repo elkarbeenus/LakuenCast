@@ -490,6 +490,89 @@ class TestIntegration(unittest.TestCase):
         self.assertIn("#EXTINF", pl)
         self.post("/api/stop")
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg fehlt")
+    def test_9_playlist(self):
+        from lakuencast.playlist import Playlist
+        tmp = Path(_tf.mkdtemp()) / "Serie"
+        tmp.mkdir()
+        for name in ("Folge 1.mp4", "Folge 10.mp4", "Folge 2.mp4", "notizen.txt"):
+            if name.endswith(".mp4"):
+                subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10",
+                                "-t", "4", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(tmp / name)], check=True)
+            else:
+                (tmp / name).write_text("x")
+        self.post("/api/add", {"host": f"127.0.0.1:{self.cc.port}"})
+        self.post("/api/stop")
+        self.post("/api/playlist/clear")
+        n0 = len(self.cc.loaded)
+
+        def wait_title(title, timeout=15):
+            for _ in range(int(timeout * 10)):
+                if len(self.cc.loaded) > n0 and self.cc.loaded[-1]["metadata"]["title"] == title:
+                    return True
+                time.sleep(0.1)
+            return False
+
+        # Ordner reinziehen → natürlich sortiert, erste Folge startet von selbst
+        r = self.post("/api/playlist/add", {"paths": [str(tmp)]})
+        self.assertTrue(r["ok"], r)
+        titles = [it["title"] for it in r["status"]["playlist"]["items"]]
+        self.assertEqual(titles, ["Folge 1", "Folge 2", "Folge 10"])
+        self.assertTrue(wait_title("Folge 1"))
+        for _ in range(50):
+            if self.app.status()["playlist"]["current"] == 0:
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.app.status()["source"], "file")
+
+        # Folge zu Ende → nächste aus der Liste (und LakuenWatcher bekommt nichts mit)
+        seq = self.app.finished_seq
+        self.cc.finish()
+        self.assertTrue(wait_title("Folge 2"))
+        self.assertEqual(self.app.finished_seq, seq)
+        self.assertTrue(self.app.status()["playlist"]["items"][0]["done"])
+
+        # Handy: Nächste / Vorherige / Folge antippen
+        key = pair(self.port, self.app)
+
+        def remote(cmd, body=None):
+            req = urllib.request.Request(f"http://127.0.0.1:{self.port}/r/{key}/{cmd}",
+                                         data=json.dumps(body or {}).encode(), headers={"Content-Type": "application/json"})
+            return json.load(urllib.request.urlopen(req, timeout=10))
+
+        st = remote("next")
+        self.assertTrue(wait_title("Folge 10"))
+        remote("prev")
+        self.assertTrue(wait_title("Folge 2"))
+        remote("plplay", {"index": 0})
+        self.assertTrue(wait_title("Folge 1"))
+        st = json.load(urllib.request.urlopen(f"http://127.0.0.1:{self.port}/r/{key}/status", timeout=5))
+        self.assertEqual(len(st["playlist"]["items"]), 3)
+        self.assertFalse(remote("plplay", {"index": 99})["ok"])
+
+        # Weiterschauen an der gemerkten Stelle
+        pl = self.app.playlist
+        pl.items[2]["duration"] = 2400
+        pl.positions[pl.path(2)] = 754
+        self.post("/api/playlist/play", {"index": 2})
+        self.assertTrue(wait_title("Folge 10"))
+        self.assertEqual(self.cc.loaded[-1]["_start"], 754)
+
+        # Liste bleibt nach Neustart erhalten
+        again = Playlist(self.app.config.__class__(self.app.config.path))
+        self.assertEqual([Playlist.title_of(it["path"]) for it in again.items], ["Folge 1", "Folge 2", "Folge 10"])
+        self.assertEqual(again.current, 2)
+
+        # Ohne Liste geht "Nächste Folge" weiter an LakuenWatcher
+        self.post("/api/stop")
+        nseq = self.app.next_seq
+        self.post("/api/next")
+        self.assertEqual(self.app.next_seq, nseq + 1)
+        self.post("/api/playlist/remove", {"index": 0})
+        self.assertEqual(len(self.app.playlist.items), 2)
+        self.post("/api/playlist/clear")
+        self.assertEqual(self.app.playlist.items, [])
+
     @unittest.skipUnless(shutil.which("Xvfb") and shutil.which("ffmpeg"), "Xvfb/ffmpeg fehlt")
     def test_7_mirror_low_latency(self):
         disp = ":96"
