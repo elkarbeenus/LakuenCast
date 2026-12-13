@@ -42,6 +42,7 @@ class TestGui(unittest.TestCase):
         self.win.render(st)
         self.qapp.processEvents()
         self.win.adjustSize()
+        self.win.content.adjustSize()
         self.qapp.processEvents()
         self.assertTrue(self.win.content.grab().save(str(self.out / f"{name}.png")))
 
